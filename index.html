@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Music Cycle Master Pro</title>
+    <script src="https://cdn.jsdelivr.net/npm/vexflow@4.2.2/build/cjs/vexflow.js"></script>
+    <style>
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        body { font-family: sans-serif; background: #f0f2f5; margin: 0; padding: 10px; display: flex; flex-direction: column; align-items: center; }
+        .screen { background: white; padding: 15px; border-radius: 15px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); width: 100%; max-width: 450px; text-align: center; }
+        .hidden { display: none; }
+        #staff-container { width: 100%; background: #fff; margin: 5px 0; border-radius: 10px; min-height: 140px; }
+        .badge-area { display: flex; justify-content: center; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; min-height: 35px; }
+        .note-badge { padding: 4px 10px; border-radius: 5px; font-weight: bold; font-size: 0.9rem; color: white; }
+        .bg-blue { background: #007bff; }
+        .bg-red { background: #dc3545; }
+        .cycle-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 15px; }
+        .opt-btn { padding: 10px; border: 2px solid #ddd; border-radius: 8px; background: white; font-weight: bold; cursor: pointer; font-size: 0.8rem; flex: 1; }
+        .opt-btn.active { background: #007bff; color: white; border-color: #0056b3; }
+        .input-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+        .note-btn { width: 100%; aspect-ratio: 1/1; background: #fff; border: 2px solid #333; border-radius: 10px; font-size: 1rem; font-weight: bold; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        .note-btn:active { background: #333; color: white; }
+        .stats { margin-top: 15px; font-size: 0.75rem; text-align: left; background: #f8f9fa; padding: 10px; border-radius: 10px; color: #555; }
+    </style>
+</head>
+<body>
+
+<div id="setup-screen" class="screen">
+    <h3 style="margin-top:0">1. Cycle選択</h3>
+    <div class="cycle-grid" id="cycle-selector"></div>
+    <h3>2. 設定</h3>
+    <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:20px;">
+        <div style="display:flex; gap:5px;">
+            <button id="mode-fixed" class="opt-btn active" onclick="setMode(true)">C固定</button>
+            <button id="mode-random" class="opt-btn" onclick="setMode(false)">ランダム</button>
+        </div>
+        <div style="display:flex; gap:5px;">
+            <button id="sound-on" class="opt-btn active" onclick="setSound(true)">音あり</button>
+            <button id="sound-off" class="opt-btn" onclick="setSound(false)">音なし</button>
+        </div>
+    </div>
+    <button onclick="startGame()" style="width:100%; padding:15px; background:#28a745; color:white; border:none; border-radius:10px; font-size:1.1rem; font-weight:bold;">スタート</button>
+</div>
+
+<div id="game-screen" class="screen hidden">
+    <div id="info" style="font-weight:bold; color:#666; font-size:0.9rem;"></div>
+    <div id="staff-container"></div>
+    <div id="badge-display" class="badge-area"></div>
+    <div class="input-grid">
+        <button class="note-btn" onclick="tapNote('C')">C<span>ド</span></button>
+        <button class="note-btn" onclick="tapNote('D')">D<span>レ</span></button>
+        <button class="note-btn" onclick="tapNote('E')">E<span>ミ</span></button>
+        <button class="note-btn" onclick="tapNote('F')">F<span>ファ</span></button>
+        <button class="note-btn" onclick="tapNote('G')">G<span>ソ</span></button>
+        <button class="note-btn" onclick="tapNote('A')">A<span>ラ</span></button>
+        <button class="note-btn" onclick="tapNote('B')">B<span>シ</span></button>
+        <button class="note-btn" onclick="resetRound()" style="background:#eee; font-size:0.7rem;">リセット</button>
+    </div>
+    <div class="stats" id="stats-area"></div>
+    <button onclick="goToSetup()" style="margin-top:15px; background:none; border:none; color:#999; text-decoration:underline; font-size:0.8rem;">設定に戻る</button>
+</div>
+
+<script>
+    const VF = Vex.Flow;
+    const cyclesData = { 2:['C','D','E','F','G','A','B','C'], 3:['C','E','G','B','D','F','A','C'], 4:['C','F','B','E','A','D','G','C'], 5:['C','G','D','A','E','B','F','C'], 6:['C','A','F','D','B','G','E','C'], 7:['C','B','A','G','F','E','D','C'] };
+    const freq = { 'C':261.63, 'D':293.66, 'E':329.63, 'F':349.23, 'G':392.00, 'A':440.00, 'B':493.88 };
+    const noteBaseMap = { 'C':0, 'D':1, 'E':2, 'F':3, 'G':4, 'A':5, 'B':6 };
+    const noteNames = ['c','d','e','f','g','a','b'];
+
+    let selCy = 2, isFixed = true, isSound = true;
+    let currentInput = [], target = [], results = [];
+    let history = JSON.parse(localStorage.getItem('cycleStatsV4') || '{}');
+    let audioCtx = null;
+
+    // 初期化
+    const selector = document.getElementById('cycle-selector');
+    for(let i=2; i<=7; i++) selector.innerHTML += `<button class="opt-btn ${i==2?'active':''}" onclick="setCycle(${i}, this)">Cy ${i}</button>`;
+
+    function setCycle(n, el) { selCy = n; document.querySelectorAll('#cycle-selector .opt-btn').forEach(b => b.classList.remove('active')); el.classList.add('active'); }
+    function setMode(f) { isFixed = f; document.getElementById('mode-fixed').classList.toggle('active', f); document.getElementById('mode-random').classList.toggle('active', !f); }
+    function setSound(s) { isSound = s; document.getElementById('sound-on').classList.toggle('active', s); document.getElementById('sound-off').classList.toggle('active', !s); }
+
+    function initAudio() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+    }
+
+    function playNote(name, octave) {
+        if(!isSound) return;
+        initAudio();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq[name] * Math.pow(2, octave - 4), audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.8);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.8);
+    }
+
+    function startGame() {
+        initAudio(); // ユーザー操作の瞬間にオーディオを初期化
+        document.getElementById('setup-screen').classList.add('hidden');
+        document.getElementById('game-screen').classList.remove('hidden');
+        resetRound();
+    }
+
+    function goToSetup() { document.getElementById('game-screen').classList.add('hidden'); document.getElementById('setup-screen').classList.remove('hidden'); }
+
+    function resetRound() {
+        currentInput = []; results = [];
+        const base = [...cyclesData[selCy]];
+        if(isFixed) { target = base; } 
+        else { const s = Math.floor(Math.random()*7); const sl = base.slice(0,7); target = []; for(let i=0; i<8; i++) target.push(sl[(s+i)%7]); target[7] = target[0]; }
+        currentInput.push(target[0]);
+        results.push(true);
+        document.getElementById('info').innerText = `Cycle ${selCy} を最後まで入力！`;
+        draw(); updateStatsDisplay();
+    }
+
+    function tapNote(note) {
+        if(currentInput.length >= target.length) return;
+        initAudio(); // 念のためタップごとに再開を確認
+        
+        const isCorrect = (note === target[currentInput.length]);
+        currentInput.push(note);
+        results.push(isCorrect);
+        
+        let oct = 4, lastVal = -1;
+        currentInput.forEach((n, i) => {
+            let v = noteBaseMap[n];
+            if(i > 0 && v <= lastVal) oct++;
+            lastVal = v;
+        });
+        playNote(note, oct);
+        draw();
+
+        if(currentInput.length === target.length) {
+            const allCorrect = results.every(r => r);
+            saveStat(allCorrect);
+            setTimeout(() => { 
+                alert(allCorrect ? "✨ Perfect! ✨" : "完了！赤いミスをチェック。"); 
+                resetRound();
+            }, 300);
+        }
+    }
+
+    function draw() {
+        const badgeArea = document.getElementById('badge-display');
+        badgeArea.innerHTML = currentInput.map((n, i) => `<span class="note-badge ${results[i]?'bg-blue':'bg-red'}">${n}</span>`).join('');
+        const container = document.getElementById('staff-container');
+        container.innerHTML = '';
+        const renderer = new VF.Renderer(container, VF.Renderer.Backends.SVG);
+        renderer.resize(400, 150);
+        const context = renderer.getContext();
+        const stave = new VF.Stave(10, 20, 350).addClef("treble").setContext(context).draw();
+        let currentOctave = 4, lastValue = -1;
+        const notes = currentInput.map((name, i) => {
+            let val = noteBaseMap[name];
+            if(i > 0 && val <= lastValue) currentOctave++;
+            lastValue = val;
+            const sn = new VF.StaveNote({ keys: [`${noteNames[val]}/${currentOctave}`], duration: (currentInput.length === target.length ? "w" : "q") });
+            if(!results[i]) sn.setStyle({fillStyle: "red", strokeStyle: "red"});
+            return sn;
+        });
+        if(notes.length > 0) {
+            const voice = new VF.Voice({num_beats: notes.length, beat_value: 4}).setStrict(false);
+            voice.addTickables(notes);
+            new VF.Formatter().joinVoices([voice]).format([voice], 300);
+            voice.draw(context, stave);
+        }
+    }
+
+    function saveStat(win) {
+        if(!history[selCy]) history[selCy] = { win:0, total:0 };
+        history[selCy].total++; if(win) history[selCy].win++;
+        localStorage.setItem('cycleStatsV4', JSON.stringify(history));
+    }
+
+    function updateStatsDisplay() {
+        const area = document.getElementById('stats-area');
+        let html = "<strong>【記録】</strong> ";
+        for(let cy in history) {
+            const r = Math.round((history[cy].win/history[cy].total)*100);
+            html += `Cy${cy}:${r}% | `;
+        }
+        area.innerHTML = html;
+    }
+</script>
+
+</body>
+</html>
